@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tsampa OCR</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #fff; --text: #1d1b18; --muted: #6f6a62;
+    --line: #e2ded6; --accent: #8a2f23; --accent-text: #fff; --error: #b3261e; --error-bg: #fdecea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151412; --card: #1f1d1a; --text: #edeae4; --muted: #a39d93;
+      --line: #35322d; --accent: #d4705f; --accent-text: #1b0b08; --error: #ff8a80; --error-bg: #3a1a17;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0; font-size: 26px; }
+  h2 { margin: 0; font-size: 16px; }
+  .sub { margin: 4px 0 20px; color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin-bottom: 4px; }
+  input[type=text], input[type=password], input[type=url] {
+    width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); font: inherit;
+  }
+  button {
+    padding: 9px 16px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card); color: var(--text); font: inherit; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1; min-width: 180px; }
+  .check { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 8px 16px 0 0; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); }
+  #drop {
+    display: block; border: 2px dashed var(--line); border-radius: 10px; padding: 30px 16px;
+    text-align: center; color: var(--muted); font-weight: 400; cursor: pointer;
+  }
+  #drop.over, #drop:focus-visible { border-color: var(--accent); }
+  #drop strong { display: block; color: var(--text); overflow-wrap: anywhere; }
+  .muted { color: var(--muted); }
+  #error { background: var(--error-bg); color: var(--error); border-color: var(--error); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .results { display: grid; gap: 16px; grid-template-columns: 1fr; align-items: start; }
+  .results.with-preview { grid-template-columns: 1fr 1fr; }
+  @media (max-width: 800px) { .results.with-preview { grid-template-columns: 1fr; } }
+  .results .card { margin: 0; min-width: 0; }
+  #stage { position: relative; margin-top: 10px; }
+  #stage img { display: block; width: 100%; height: auto; }
+  #stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #stage rect { fill: transparent; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: pointer; }
+  #stage rect.hot { fill: var(--accent); fill-opacity: .18; stroke-width: 3; }
+  .page { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
+  .page h3 { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+  .text {
+    white-space: pre-wrap; overflow-wrap: anywhere; font-size: 20px; line-height: 2;
+    font-family: "Monlam Uni OuChan2", "Jomolhari", "Noto Serif Tibetan", "Kailasa", "Microsoft Himalaya", serif;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tsampa OCR</h1>
+  <p class="sub">Read Tibetan text from images and PDFs with <code>monlam-ocr-tsampa-1.0</code>.</p>
+
+  <form id="form" autocomplete="off">
+    <section class="card">
+      <label for="key">API key</label>
+      <div class="row">
+        <input class="grow" id="key" type="password" placeholder="Paste your organization API key" spellcheck="false">
+        <button type="button" id="toggleKey">Show</button>
+      </div>
+      <label class="check"><input type="checkbox" id="remember"> Remember on this device</label>
+      <details>
+        <summary>Server</summary>
+        <label for="base" style="margin-top:8px">API base URL</label>
+        <input id="base" type="url" value="https://api-v1.monlamai.studio" spellcheck="false">
+      </details>
+    </section>
+
+    <section class="card">
+      <label id="drop" for="file" tabindex="0">
+        <strong id="fileName">Drop an image or PDF here</strong>
+        <span id="fileHint">or click to choose. You can also paste an image.</span>
+      </label>
+      <input id="file" type="file" accept="image/*,application/pdf" hidden>
+
+      <div style="margin-top:12px">
+        <label for="pages">PDF pages <span class="muted">(optional)</span></label>
+        <input id="pages" type="text" placeholder="All pages, or e.g. 1-5,9">
+      </div>
+      <label class="check"><input type="checkbox" id="layout" checked> Detect layout</label>
+      <label class="check"><input type="checkbox" id="margins"> Include headers and footers</label>
+
+      <div class="row" style="margin-top:14px">
+        <button class="primary" type="submit" id="run">Run OCR</button>
+        <button type="button" id="stop" hidden>Stop</button>
+        <span class="muted" id="status" role="status"></span>
+      </div>
+    </section>
+  </form>
+
+  <section class="card" id="error" role="alert" hidden></section>
+
+  <div class="results" id="results" hidden>
+    <section class="card" id="previewCard" hidden>
+      <h2>Image</h2>
+      <div id="stage">
+        <img id="preview" alt="Selected document">
+        <svg id="boxes" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </div>
+    </section>
+    <section class="card">
+      <div class="row">
+        <h2 class="grow">Text</h2>
+        <button type="button" id="copy" disabled>Copy</button>
+        <button type="button" id="saveTxt" disabled>Download .txt</button>
+        <button type="button" id="saveJson" disabled>Download .json</button>
+      </div>
+      <div id="output" lang="bo"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const MODEL = "monlam-ocr-tsampa-1.0";
+  const STORE = "tsampa-ocr";
+  const $ = (id) => document.getElementById(id);
+
+  let file = null;
+  let previewUrl = null;
+  let controller = null;
+  let pages = [];
+  let events = [];
+
+  // ---- saved settings ----
+  function loadSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORE) || "null");
+      if (!saved) return;
+      $("key").value = saved.key || "";
+      $("base").value = saved.base || $("base").value;
+      $("remember").checked = true;
+    } catch (_) { /* storage unavailable */ }
+  }
+  function saveSettings() {
+    try {
+      if ($("remember").checked) {
+        localStorage.setItem(STORE, JSON.stringify({ key: $("key").value.trim(), base: $("base").value.trim() }));
+      } else {
+        localStorage.removeItem(STORE);
+      }
+    } catch (_) { /* storage unavailable */ }
+  }
+
+  // ---- file selection ----
+  function setFile(next) {
+    if (!next || controller) return;
+    file = next;
+    $("fileName").textContent = file.name || "Pasted image";
+    $("fileHint").textContent = (file.size / 1024 / 1024).toFixed(2) + " MB. Click to choose another.";
+    clearResults();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    if (file.type.startsWith("image/")) {
+      previewUrl = URL.createObjectURL(file);
+      $("preview").src = previewUrl;
+      showPreview(true);
+    } else {
+      $("preview").removeAttribute("src");
+      showPreview(false);
+    }
+  }
+  function showPreview(on) {
+    $("previewCard").hidden = !on;
+    $("results").classList.toggle("with-preview", on);
+    if (on) $("results").hidden = false;
+  }
+  // Formats the browser cannot draw (e.g. TIFF) are still sent for OCR.
+  $("preview").addEventListener("error", () => showPreview(false));
+
+  function clearResults() {
+    pages = [];
+    events = [];
+    $("output").textContent = "";
+    $("boxes").textContent = "";
+    $("error").hidden = true;
+    $("status").textContent = "";
+    $("results").hidden = true;
+    setExportEnabled(false);
+  }
+
+  $("file").addEventListener("change", (e) => { setFile(e.target.files[0]); e.target.value = ""; });
+  $("drop").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); }
+  });
+  for (const type of ["dragover", "dragleave", "drop"]) {
+    $("drop").addEventListener(type, (e) => {
+      e.preventDefault();
+      $("drop").classList.toggle("over", type === "dragover");
+      if (type === "drop") setFile(e.dataTransfer.files[0]);
+    });
+  }
+  // A file dropped outside the box must not navigate away from the page.
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => e.preventDefault());
+  window.addEventListener("paste", (e) => {
+    const pasted = [...(e.clipboardData?.files || [])][0];
+    if (pasted) { e.preventDefault(); setFile(pasted); }
+  });
+
+  // ---- results ----
+  const pageText = (p) => p.markdown ?? p.text ?? "";
+  const allText = () => pages.map(pageText).join("\n\n");
+
+  function setExportEnabled(on) {
+    for (const id of ["copy", "saveTxt", "saveJson"]) $(id).disabled = !on;
+  }
+
+  function addPage(p) {
+    pages.push(p);
+    const wrap = document.createElement("div");
+    wrap.className = "page";
+    const title = document.createElement("h3");
+    title.textContent = "Page " + (p.page ?? pages.length);
+    const body = document.createElement("div");
+    body.className = "text";
+    body.textContent = pageText(p) || "(no text found on this page)";
+    wrap.append(title, body);
+    $("output").append(wrap);
+    setExportEnabled(true);
+    if (!$("previewCard").hidden && pages.length === 1) drawBoxes(p);
+  }
+
+  function drawBoxes(p) {
+    if (!p.width || !p.height) return;
+    const svg = $("boxes");
+    svg.setAttribute("viewBox", `0 0 ${p.width} ${p.height}`);
+    for (const block of p.blocks || []) {
+      // "synthetic" is the whole-page stand-in used when no layout was detected.
+      if (block.synthetic || !Array.isArray(block.bbox)) continue;
+      const [x0, y0, x1, y1] = block.bbox;
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", x0);
+      rect.setAttribute("y", y0);
+      rect.setAttribute("width", Math.max(0, x1 - x0));
+      rect.setAttribute("height", Math.max(0, y1 - y0));
+      const tip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      tip.textContent = `${block.type || "block"}\n${block.text || ""}`;
+      rect.append(tip);
+      rect.addEventListener("click", () => {
+        for (const other of svg.querySelectorAll("rect")) other.classList.toggle("hot", other === rect);
+      });
+      svg.append(rect);
+    }
+  }
+
+  // ---- request ----
+  function showError(message) {
+    $("error").textContent = message;
+    $("error").hidden = false;
+    $("error").scrollIntoView({ block: "nearest" });
+  }
+
+  async function errorFromResponse(res) {
+    const raw = await res.text();
+    let message = raw.slice(0, 500) || res.statusText;
+    try {
+      const body = JSON.parse(raw);
+      if (body.error) {
+        message = body.error.message || body.error.code || String(body.error);
+        if (body.error.service_request_id) message += "\nRequest ID: " + body.error.service_request_id;
+      } else if (Array.isArray(body.detail)) {
+        message = body.detail.map((d) => d.msg).join("; ");
+      } else if (body.detail) {
+        message = String(body.detail);
+      }
+    } catch (_) { /* not JSON */ }
+    return new Error(`Error ${res.status}: ${message}`);
+  }
+
+  // The stream is NDJSON: one JSON event per line.
+  async function readEvents(res, onEvent) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = done ? "" : lines.pop();
+      for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+      if (done) return;
+    }
+  }
+
+  function setBusy(busy) {
+    $("run").disabled = busy;
+    $("stop").hidden = !busy;
+    $("file").disabled = busy;
+  }
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (controller) return;
+
+    const key = $("key").value.trim();
+    const base = $("base").value.trim().replace(/\/+$/, "");
+    clearResults();
+    $("results").hidden = $("previewCard").hidden;
+    if (!key) return showError("Enter your API key.");
+    if (/[^\x21-\x7e]/.test(key)) return showError("The API key contains spaces or unsupported characters.");
+    if (!base) return showError("Enter the API base URL.");
+    if (!file) return showError("Choose an image or PDF first.");
+    saveSettings();
+
+    const form = new FormData();
+    form.append("file", file, file.name || "pasted.png");
+    form.append("model_name", MODEL);
+    form.append("layout", $("layout").checked);
+    form.append("include_margins", $("margins").checked);
+    if ($("pages").value.trim()) form.append("pages", $("pages").value.trim());
+
+    controller = new AbortController();
+    setBusy(true);
+    $("results").hidden = false;
+    $("status").textContent = "Uploading…";
+
+    let total = 0;
+    let finished = false;
+    try {
+      const res = await fetch(base + "/api/v1/ocr/stream", {
+        method: "POST",
+        headers: { "X-API-Key": key },
+        body: form,
+        signal: controller.signal,
+      });
+      if (!res.ok) throw await errorFromResponse(res);
+
+      $("status").textContent = "Reading…";
+      await readEvents(res, (event) => {
+        events.push(event);
+        if (event.type === "document") {
+          total = event.n_pages || 0;
+          $("status").textContent = `Reading ${total} page${total === 1 ? "" : "s"}…`;
+        } else if (event.type === "page") {
+          addPage(event);
+          $("status").textContent = `Read ${pages.length} of ${total || "?"}…`;
+        } else if (event.type === "done") {
+          finished = true;
+        } else if (event.type === "error" || event.error) {
+          throw new Error(`Error ${event.status || ""}: ${event.error || "OCR failed"}`);
+        }
+      });
+      if (!finished) throw new Error("The connection closed before OCR finished. The text may be incomplete.");
+      $("status").textContent = `Done. ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
+    } catch (err) {
+      $("status").textContent = pages.length ? `Stopped after ${pages.length} page(s).` : "";
+      if (err.name !== "AbortError") {
+        showError(err instanceof TypeError
+          ? "Could not reach the server. Check your connection and the API base URL."
+          : err.message);
+      }
+    } finally {
+      controller = null;
+      setBusy(false);
+    }
+  });
+
+  $("stop").addEventListener("click", () => controller?.abort());
+
+  // ---- export ----
+  function download(name, content, type) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const baseName = () => (file?.name || "tsampa-ocr").replace(/\.[^.]+$/, "");
+
+  $("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(allText());
+      $("copy").textContent = "Copied";
+    } catch (_) {
+      $("copy").textContent = "Copy failed";
+    }
+    setTimeout(() => { $("copy").textContent = "Copy"; }, 1500);
+  });
+  $("saveTxt").addEventListener("click", () => download(baseName() + ".txt", allText(), "text/plain;charset=utf-8"));
+  $("saveJson").addEventListener("click", () => download(baseName() + ".json", JSON.stringify(events, null, 2), "application/json"));
+
+  $("toggleKey").addEventListener("click", () => {
+    const hidden = $("key").type === "password";
+    $("key").type = hidden ? "text" : "password";
+    $("toggleKey").textContent = hidden ? "Hide" : "Show";
+  });
+  $("remember").addEventListener("change", saveSettings);
+
+  loadSettings();
+})();
+</script>
+</body>
+</html>
