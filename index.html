@@ -92,7 +92,7 @@
       </label>
       <input id="file" type="file" accept="image/*,application/pdf" multiple hidden>
       <ol id="queue" hidden></ol>
-      <label class="check" id="autoSaveRow" hidden><input type="checkbox" id="autoSave" checked> Download each file's text when it finishes</label>
+      <label class="check" id="autoSaveRow" hidden><input type="checkbox" id="autoSave" checked> Download each file's .txt and .md when it finishes</label>
 
       <div style="margin-top:12px">
         <label for="pages">PDF pages <span class="muted">(optional)</span></label>
@@ -124,6 +124,7 @@
         <h2 class="grow">Text</h2>
         <button type="button" id="copy" disabled>Copy</button>
         <button type="button" id="saveTxt" disabled>Download .txt</button>
+        <button type="button" id="saveMd" disabled>Download .md</button>
         <button type="button" id="saveJson" disabled>Download .json</button>
       </div>
       <div id="output" lang="bo"></div>
@@ -254,7 +255,7 @@
   const allText = () => pages.map(pageText).join("\n\n");
 
   function setExportEnabled(on) {
-    for (const id of ["copy", "saveTxt", "saveJson"]) $(id).disabled = !on;
+    for (const id of ["copy", "saveTxt", "saveMd", "saveJson"]) $(id).disabled = !on;
   }
 
   function addPage(p) {
@@ -412,7 +413,10 @@
           await runOne(base, key, prefix);
           Object.assign(item, { state: "done", note: `done, ${pages.length} page(s)` });
           $("status").textContent = `${prefix}Done. ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
-          if (batch && $("autoSave").checked) download(baseName() + ".txt", allText(), "text/plain;charset=utf-8");
+          if (batch && $("autoSave").checked) {
+            saveText();
+            saveMarkdown();
+          }
         } catch (err) {
           const stopped = err.name === "AbortError";
           Object.assign(item, {
@@ -422,7 +426,8 @@
           $("status").textContent = pages.length ? `${prefix}Stopped after ${pages.length} page(s).` : "";
           // Delivered pages are billed, so keep them.
           if (batch && pages.length && $("autoSave").checked) {
-            download(baseName() + ".partial.txt", allText(), "text/plain;charset=utf-8");
+            saveText(".partial");
+            saveMarkdown(".partial");
           }
           if (!stopped) {
             const message = err instanceof TypeError
@@ -456,6 +461,11 @@
   }
   const baseName = () => (file?.name || "tsampa-ocr").replace(/\.[^.]+$/, "");
 
+  // Page markers are comments, as in the OCR service's own Markdown: hidden when rendered.
+  const allMarkdown = () => pages.map((p, i) => `<!-- page ${p.page ?? i + 1} -->\n\n${pageText(p)}`).join("\n\n") + "\n";
+  const saveText = (suffix = "") => download(baseName() + suffix + ".txt", allText(), "text/plain;charset=utf-8");
+  const saveMarkdown = (suffix = "") => download(baseName() + suffix + ".md", allMarkdown(), "text/markdown;charset=utf-8");
+
   $("copy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(allText());
@@ -465,7 +475,8 @@
     }
     setTimeout(() => { $("copy").textContent = "Copy"; }, 1500);
   });
-  $("saveTxt").addEventListener("click", () => download(baseName() + ".txt", allText(), "text/plain;charset=utf-8"));
+  $("saveTxt").addEventListener("click", () => saveText());
+  $("saveMd").addEventListener("click", () => saveMarkdown());
   $("saveJson").addEventListener("click", () => download(baseName() + ".json", JSON.stringify(events, null, 2), "application/json"));
 
   $("toggleKey").addEventListener("click", () => {
