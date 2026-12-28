@@ -58,6 +58,7 @@
   #stage rect.hot { fill: var(--accent); fill-opacity: .18; stroke-width: 3; }
   .page { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
   .page h3 { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+  #queue { max-height: 220px; overflow: auto; margin: 10px 0 0; padding-left: 28px; overflow-wrap: anywhere; }
   .text {
     white-space: pre-wrap; overflow-wrap: anywhere; font-size: 20px; line-height: 2;
     font-family: "Monlam Uni OuChan2", "Jomolhari", "Noto Serif Tibetan", "Kailasa", "Microsoft Himalaya", serif;
@@ -86,10 +87,12 @@
 
     <section class="card">
       <label id="drop" for="file" tabindex="0">
-        <strong id="fileName">Drop an image or PDF here</strong>
+        <strong id="fileName">Drop images or PDFs here</strong>
         <span id="fileHint">or click to choose. You can also paste an image.</span>
       </label>
-      <input id="file" type="file" accept="image/*,application/pdf" hidden>
+      <input id="file" type="file" accept="image/*,application/pdf" multiple hidden>
+      <ol id="queue" hidden></ol>
+      <label class="check" id="autoSaveRow" hidden><input type="checkbox" id="autoSave" checked> Download each file's text when it finishes</label>
 
       <div style="margin-top:12px">
         <label for="pages">PDF pages <span class="muted">(optional)</span></label>
@@ -136,6 +139,7 @@
   const $ = (id) => document.getElementById(id);
 
   let file = null;
+  let queue = []; // [{ file, state, note }]
   let previewUrl = null;
   let controller = null;
   let pages = [];
@@ -162,11 +166,39 @@
   }
 
   // ---- file selection ----
-  function setFile(next) {
-    if (!next || controller) return;
+  const megabytes = (f) => (f.size / 1024 / 1024).toFixed(2) + " MB";
+  const isBatch = () => queue.length > 1;
+
+  function setFiles(list) {
+    if (!list || !list.length || controller) return;
+    queue = [...list]
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+      .map((f) => ({ file: f, state: "waiting", note: "" }));
+    const total = { size: queue.reduce((sum, item) => sum + item.file.size, 0) };
+    $("fileName").textContent = isBatch() ? `${queue.length} files selected` : queue[0].file.name || "Pasted image";
+    $("fileHint").textContent = megabytes(total) + ". Click to choose again.";
+    // One page range cannot apply to many documents.
+    $("pages").disabled = isBatch();
+    if (isBatch()) $("pages").value = "";
+    $("autoSaveRow").hidden = !isBatch();
+    renderQueue();
+    showFile(queue[0].file);
+  }
+
+  function renderQueue() {
+    $("queue").hidden = !isBatch();
+    $("queue").textContent = "";
+    for (const item of queue) {
+      const li = document.createElement("li");
+      // Uploads above about 100 MB are likely to be rejected before reaching OCR.
+      const large = item.file.size > 100 * 1024 * 1024 ? " (large: may be rejected)" : "";
+      li.textContent = `${item.file.name} - ${megabytes(item.file)}${large} - ${item.note || item.state}`;
+      $("queue").append(li);
+    }
+  }
+
+  function showFile(next) {
     file = next;
-    $("fileName").textContent = file.name || "Pasted image";
-    $("fileHint").textContent = (file.size / 1024 / 1024).toFixed(2) + " MB. Click to choose another.";
     clearResults();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
@@ -198,7 +230,7 @@
     setExportEnabled(false);
   }
 
-  $("file").addEventListener("change", (e) => { setFile(e.target.files[0]); e.target.value = ""; });
+  $("file").addEventListener("change", (e) => { setFiles(e.target.files); e.target.value = ""; });
   $("drop").addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); }
   });
@@ -206,15 +238,15 @@
     $("drop").addEventListener(type, (e) => {
       e.preventDefault();
       $("drop").classList.toggle("over", type === "dragover");
-      if (type === "drop") setFile(e.dataTransfer.files[0]);
+      if (type === "drop") setFiles(e.dataTransfer.files);
     });
   }
   // A file dropped outside the box must not navigate away from the page.
   window.addEventListener("dragover", (e) => e.preventDefault());
   window.addEventListener("drop", (e) => e.preventDefault());
   window.addEventListener("paste", (e) => {
-    const pasted = [...(e.clipboardData?.files || [])][0];
-    if (pasted) { e.preventDefault(); setFile(pasted); }
+    const pasted = [...(e.clipboardData?.files || [])];
+    if (pasted.length) { e.preventDefault(); setFiles(pasted); }
   });
 
   // ---- results ----
@@ -308,20 +340,8 @@
     $("file").disabled = busy;
   }
 
-  $("form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (controller) return;
-
-    const key = $("key").value.trim();
-    const base = $("base").value.trim().replace(/\/+$/, "");
-    clearResults();
-    $("results").hidden = $("previewCard").hidden;
-    if (!key) return showError("Enter your API key.");
-    if (/[^\x21-\x7e]/.test(key)) return showError("The API key contains spaces or unsupported characters.");
-    if (!base) return showError("Enter the API base URL.");
-    if (!file) return showError("Choose an image or PDF first.");
-    saveSettings();
-
+  // Sends the current file and shows its pages. Throws unless every page arrived.
+  async function runOne(base, key, prefix) {
     const form = new FormData();
     form.append("file", file, file.name || "pasted.png");
     form.append("model_name", MODEL);
@@ -329,51 +349,99 @@
     form.append("include_margins", $("margins").checked);
     if ($("pages").value.trim()) form.append("pages", $("pages").value.trim());
 
-    controller = new AbortController();
-    setBusy(true);
     $("results").hidden = false;
-    $("status").textContent = "Uploading…";
+    $("status").textContent = prefix + "Uploading…";
+
+    const res = await fetch(base + "/api/v1/ocr/stream", {
+      method: "POST",
+      headers: { "X-API-Key": key },
+      body: form,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw await errorFromResponse(res);
 
     let total = 0;
     let finished = false;
-    try {
-      const res = await fetch(base + "/api/v1/ocr/stream", {
-        method: "POST",
-        headers: { "X-API-Key": key },
-        body: form,
-        signal: controller.signal,
-      });
-      if (!res.ok) throw await errorFromResponse(res);
+    $("status").textContent = prefix + "Reading…";
+    await readEvents(res, (event) => {
+      events.push(event);
+      if (event.type === "document") {
+        total = event.n_pages || 0;
+        $("status").textContent = `${prefix}Reading ${total} page${total === 1 ? "" : "s"}…`;
+      } else if (event.type === "page") {
+        addPage(event);
+        $("status").textContent = `${prefix}Read ${pages.length} of ${total || "?"}…`;
+      } else if (event.type === "done") {
+        finished = true;
+      } else if (event.type === "error" || event.error) {
+        throw new Error(`Error ${event.status || ""}: ${event.error || "OCR failed"}`);
+      }
+    });
+    if (!finished) throw new Error("The connection closed before OCR finished. The text may be incomplete.");
+  }
 
-      $("status").textContent = "Reading…";
-      await readEvents(res, (event) => {
-        events.push(event);
-        if (event.type === "document") {
-          total = event.n_pages || 0;
-          $("status").textContent = `Reading ${total} page${total === 1 ? "" : "s"}…`;
-        } else if (event.type === "page") {
-          addPage(event);
-          $("status").textContent = `Read ${pages.length} of ${total || "?"}…`;
-        } else if (event.type === "done") {
-          finished = true;
-        } else if (event.type === "error" || event.error) {
-          throw new Error(`Error ${event.status || ""}: ${event.error || "OCR failed"}`);
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (controller) return;
+
+    const key = $("key").value.trim();
+    const base = $("base").value.trim().replace(/\/+$/, "");
+    $("error").hidden = true;
+    if (!key) return showError("Enter your API key.");
+    if (/[^\x21-\x7e]/.test(key)) return showError("The API key contains spaces or unsupported characters.");
+    if (!base) return showError("Enter the API base URL.");
+    if (!queue.length) return showError("Choose an image or PDF first.");
+    saveSettings();
+
+    // A batch resumes where it left off; once everything is done, Run starts over.
+    if (queue.every((item) => item.state === "done")) {
+      for (const item of queue) Object.assign(item, { state: "waiting", note: "" });
+    }
+
+    controller = new AbortController();
+    setBusy(true);
+    try {
+      for (const [index, item] of queue.entries()) {
+        if (item.state === "done") continue;
+        const batch = isBatch();
+        const prefix = batch ? `File ${index + 1} of ${queue.length}: ` : "";
+        showFile(item.file);
+        Object.assign(item, { state: "running", note: "" });
+        renderQueue();
+        try {
+          await runOne(base, key, prefix);
+          Object.assign(item, { state: "done", note: `done, ${pages.length} page(s)` });
+          $("status").textContent = `${prefix}Done. ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
+          if (batch && $("autoSave").checked) download(baseName() + ".txt", allText(), "text/plain;charset=utf-8");
+        } catch (err) {
+          const stopped = err.name === "AbortError";
+          Object.assign(item, {
+            state: stopped ? "stopped" : "failed",
+            note: `${stopped ? "stopped" : "failed"} after ${pages.length} page(s)`,
+          });
+          $("status").textContent = pages.length ? `${prefix}Stopped after ${pages.length} page(s).` : "";
+          // Delivered pages are billed, so keep them.
+          if (batch && pages.length && $("autoSave").checked) {
+            download(baseName() + ".partial.txt", allText(), "text/plain;charset=utf-8");
+          }
+          if (!stopped) {
+            const message = err instanceof TypeError
+              ? "Could not reach the server. Check your connection, the API base URL and the file size."
+              : err.message;
+            showError(batch ? `${item.file.name}\n${message}\nClick Run OCR to resume from this file.` : message);
+          }
+          break; // Do not keep spending on the remaining files after a problem.
+        } finally {
+          renderQueue();
         }
-      });
-      if (!finished) throw new Error("The connection closed before OCR finished. The text may be incomplete.");
-      $("status").textContent = `Done. ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
-    } catch (err) {
-      $("status").textContent = pages.length ? `Stopped after ${pages.length} page(s).` : "";
-      if (err.name !== "AbortError") {
-        showError(err instanceof TypeError
-          ? "Could not reach the server. Check your connection and the API base URL."
-          : err.message);
       }
     } finally {
       controller = null;
       setBusy(false);
     }
   });
+
+  window.addEventListener("beforeunload", (e) => { if (controller) e.preventDefault(); });
 
   $("stop").addEventListener("click", () => controller?.abort());
 
